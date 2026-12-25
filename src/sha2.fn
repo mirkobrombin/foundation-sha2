@@ -1,0 +1,252 @@
+package sha2
+
+import std.bytes
+import vec
+
+// Names a function of the SHA-2 family.
+enum Kind {
+    // SHA-224, with 28 bytes.
+    SHA224
+    // SHA-256, with 32 bytes.
+    SHA256
+    // SHA-384, with 48 bytes.
+    SHA384
+    // SHA-512, with 64 bytes.
+    SHA512
+    // SHA-512/256, with 32 bytes. On long data it is faster than SHA-256, and
+    // nobody can add to the data without knowing it.
+    SHA512For256
+}
+
+// Returns the bytes a digest takes.
+fn Size(kind Kind) u64 {
+    match kind {
+        SHA224: 28
+        SHA256: 32
+        SHA384: 48
+        SHA512: 64
+        SHA512For256: 32
+    }
+}
+
+// Returns the bytes that are taken at a time.
+fn BlockSize(kind Kind) u64 {
+    if isShort(kind) return 64
+    128
+}
+
+fn isShort(kind Kind) bool {
+    kind == .SHA224 || kind == .SHA256
+}
+
+fn start(kind Kind) vec.Words {
+    match kind {
+        SHA224: halves(start384(), 0)
+        SHA256: halves(start512(), 32)
+        SHA384: start384()
+        SHA512: start512()
+        SHA512For256: start512For256()
+    }
+}
+
+// Takes the lower or the upper 32 bits of every word. SHA-224 starts from the
+// lower halves of SHA-384, and SHA-256 from the upper ones of SHA-512.
+fn halves(words vec.Words, by u64) vec.Words {
+    var out = vec.NewWords()
+    var index usize = 0
+    while index < words.Len() {
+        out.Push((words.At(index) >> by) & 4294967295)
+        index += 1
+    }
+    out
+}
+
+// Makes the digest of data that comes in parts.
+struct Hasher {
+    kind Kind
+    state vec.Words
+    constants vec.Words
+    plan [80]u64
+    // Holds how many bytes of the present block are read.
+    filled u64
+    total u64
+
+    // Adds the next part of the data.
+    fn Write(&self, data bytes.Bytes) void {
+        const size = lengthOf(data)
+        var at u64 = 0
+        while at < size {
+            self.take(byteAt(data, at))
+            at += 1
+        }
+        self.total += size
+    }
+
+    fn take(&self, byte u64) void {
+        const short = isShort(self.kind)
+        const width u64 = 4 if short else 8
+        const index = usize.From(self.filled / width)
+        if self.filled % width == 0 {
+            self.plan[index] = byte
+        } else {
+            const held = self.plan[index]
+            self.plan[index] = (held << 8) | byte
+        }
+        self.filled += 1
+        if self.filled == width * 16 {
+            self.mix()
+            self.filled = 0
+        }
+    }
+
+    fn mix(&self) void {
+        if isShort(self.kind) {
+            self.state = mixShort(self.state, self.plan, self.constants)
+        } else {
+            self.state = mixLong(self.state, self.plan, self.constants)
+        }
+    }
+
+    // Returns the digest of everything added so far. More can be added after.
+    fn Sum(self) own bytes.Bytes {
+        var last = Hasher {
+            kind = self.kind
+            state = self.state.Copy()
+            constants = self.constants.Copy()
+            plan = self.plan
+            filled = self.filled
+            total = self.total
+        }
+        last.close()
+        digestOf(last.state, Size(self.kind), isShort(self.kind))
+    }
+
+    fn close(&self) void {
+        const block = BlockSize(self.kind)
+        const counted = block / 8
+        const total = self.total
+        self.take(128)
+        while self.filled != block - counted {
+            self.take(0)
+        }
+        // The length in bits goes last, the upper bytes of a long one zero.
+        var left = counted
+        while left > 0 {
+            left -= 1
+            if left > 8 {
+                self.take(0)
+                continue
+            }
+            if left == 8 {
+                self.take(total >> 61)
+                continue
+            }
+            const bits = (total & 2305843009213693951) << 3
+            self.take((bits >> (left * 8)) & 255)
+        }
+    }
+}
+
+fn digestOf(state vec.Words, size u64, short bool) own bytes.Bytes {
+    const width u64 = 4 if short else 8
+    var out = builderOf(size)
+    var at u64 = 0
+    while at < size {
+        const word = state.At(usize.From(at / width))
+        const shift = (width - 1 - at % width) * 8
+        writeByte(&out, (word >> shift) & 255)
+        at += 1
+    }
+    finished(&out)
+}
+
+fn builderOf(size u64) own bytes.Builder {
+    const out = bytes.NewBuilder(size) else {
+        panic("out of memory")
+    }
+    out
+}
+
+fn writeByte(&into bytes.Builder, value u64) void {
+    into.WriteByte(value) else {
+        panic("out of memory")
+    }
+}
+
+fn finished(&from bytes.Builder) own bytes.Bytes {
+    const out = from.Finish() else {
+        panic("out of memory")
+    }
+    out
+}
+
+fn lengthOf(data bytes.Bytes) u64 {
+    const size = data.Len() else {
+        panic("closed bytes")
+    }
+    size
+}
+
+fn byteAt(data bytes.Bytes, at u64) u64 {
+    const value = data.At(at) else {
+        panic("closed bytes")
+    }
+    value
+}
+
+// Starts a digest.
+fn New(kind Kind) Hasher {
+    Hasher {
+        kind = kind
+        state = start(kind)
+        constants = roundConstants()
+        plan = zeros()
+        filled = 0
+        total = 0
+    }
+}
+
+fn zeros() [80]u64 {
+    [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+}
+
+// Returns the digest of data that is all there.
+fn Sum(kind Kind, data bytes.Bytes) own bytes.Bytes {
+    var hasher = New(kind)
+    hasher.Write(data)
+    hasher.Sum()
+}
+
+// Returns the message authentication code of RFC 2104: only who holds the
+// key can make it. Compare codes with `bytes.ConstantTimeEqual`.
+fn Hmac(kind Kind, key bytes.Bytes, data bytes.Bytes) own bytes.Bytes {
+    const block = BlockSize(kind)
+    if lengthOf(key) > block return Hmac(kind, Sum(kind, key), data)
+    var inner = New(kind)
+    inner.Write(padded(key, block, 54))
+    inner.Write(data)
+    var outer = New(kind)
+    outer.Write(padded(key, block, 92))
+    outer.Write(inner.Sum())
+    outer.Sum()
+}
+
+fn padded(key bytes.Bytes, block u64, mask u64) own bytes.Bytes {
+    const size = lengthOf(key)
+    var out = builderOf(block)
+    var at u64 = 0
+    while at < block {
+        var byte u64 = 0
+        if at < size {
+            byte = byteAt(key, at)
+        }
+        writeByte(&out, byte ^ mask)
+        at += 1
+    }
+    finished(&out)
+}

@@ -1,5 +1,7 @@
 format foundation.lock/v1
-root sha2 0.1.0
+root sha2 0.1.1
 target linux
-package vec 0.1.0 sha256:0a6ca78361aa52b02deac14d8be38e3042fb61d44c68bacd27f7d74674c02c35 registry foundation
-edge sha2 vec
+package bitops 0.1.2 sha256:aa03eaace72b3231ef5a5db6c35fe5a1bb31cf0ab056a30993aed044ca605188 registry foundation
+package octets 0.1.4 sha256:45ac0e30ee16dd4fe8aff26b29251085e031399546c983c664f18a8d35bd2073 registry foundation
+edge sha2 bitops
+edge sha2 octets

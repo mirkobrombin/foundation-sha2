@@ -1,22 +1,13 @@
 package sha2
 
+import octets
 import std.bytes
 import std.fs
 import std.parse
 import std.text
-import vec
 
 fn hex(data bytes.Bytes) String {
-    const digits = "0123456789abcdef"
-    var out = ""
-    var at u64 = 0
-    while at < lengthOf(data) {
-        const byte = byteAt(data, at)
-        out += cut(digits, byte / 16, byte / 16 + 1) +
-            cut(digits, byte % 16, byte % 16 + 1)
-        at += 1
-    }
-    out
+    octets.FromBytes(data).Hex()
 }
 
 fn cut(value String, start u64, end u64) String {
@@ -27,13 +18,13 @@ fn cut(value String, start u64, end u64) String {
 }
 
 fn sample(size u64) own bytes.Bytes {
-    var out = builderOf(size + 1)
+    var out = octets.New()
     var at u64 = 0
     while at < size {
-        writeByte(&out, (at * 7 + size) % 256)
+        out.Push((at * 7 + size) % 256)
         at += 1
     }
-    finished(&out)
+    out.Bytes()
 }
 
 fn kinds() [5]Kind {
@@ -41,40 +32,24 @@ fn kinds() [5]Kind {
 }
 
 fn checkLine(line String) void {
-    var cells = vec.New<String>()
-    var start u64 = 0
-    var at u64 = 0
-    const whole = line + " "
-    while at < text.ByteLen(whole) {
-        if cut(whole, at, at + 1) == " " {
-            cells.Push(cut(whole, start, at))
-            start = at + 1
-        }
-        at += 1
+    var end u64 = 0
+    while cut(line, end, end + 1) != " " {
+        end += 1
     }
-    const first = cells.At(0, text.Copy) else {
-        panic("cell")
-    }
+    const first = cut(line, 0, end)
     const size = parse.U64(first) else {
         panic("size")
     }
     const data = sample(size)
     const key = sample(size % 200)
-    var index usize = 1
+    var sums = ""
+    var codes = ""
     for kind in kinds() {
-        const sum = cells.At(index, text.Copy) else {
-            panic("cell")
-        }
-        if hex(Sum(kind, data)) != sum {
-            panic("digest of " + first)
-        }
-        const code = cells.At(index + 5, text.Copy) else {
-            panic("cell")
-        }
-        if hex(Hmac(kind, key, data)) != code {
-            panic("code of " + first)
-        }
-        index += 1
+        sums += " " + hex(Sum(kind, data))
+        codes += " " + hex(Hmac(kind, key, data))
+    }
+    if first + sums + codes != line {
+        panic("digests of " + first)
     }
 }
 
@@ -117,5 +92,24 @@ test "data can come in parts" {
             step += 13
         }
         expect(hex(hasher.Sum()) == hex(Sum(kind, data)))
+    }
+}
+
+test "long data goes in pieces" {
+    const data = sample(200001)
+    for kind in kinds() {
+        var hasher = New(kind)
+        hasher.Write(data)
+        const whole = hex(hasher.Sum())
+        var parts = New(kind)
+        const first = data.Slice(0, 70001) else {
+            panic("slice")
+        }
+        const second = data.Slice(70001, 200001) else {
+            panic("slice")
+        }
+        parts.Write(first)
+        parts.Write(second)
+        expect(hex(parts.Sum()) == whole && hex(Sum(kind, data)) == whole)
     }
 }

@@ -1,146 +1,124 @@
 package sha2
 
-import vec
+import bitops
+import octets
 
-// Adds two words and drops what does not fit 64 bits.
-fn plus(left u64, right u64) u64 {
-    const room u64 = 18446744073709551615 - right
-    if left > room return left - room - 1
-    left + right
-}
-
-// Turns a word to the right. The bits that would leave are cut off before the
-// shift, which would stop on them.
-fn turned(value u64, by u64) u64 {
-    const low = value & ((1 << by) - 1)
-    (value >> by) | (low << (64 - by))
-}
-
-fn turnedShort(value u64, by u64) u64 {
-    ((value >> by) | (value << (32 - by))) & 4294967295
-}
-
-// The eight words a block works on. The newest is at `place` and the others
-// follow, so that a round moves the place and not the words.
-struct work {
-    words [8]u64
-    place usize
-
-    fn at(self, index usize) u64 {
-        self.words[(self.place + index) % 8]
-    }
-
-    fn put(&self, index usize, value u64) void {
-        self.words[(self.place + index) % 8] = value
-    }
-}
-
+// Works in the block of 128 bytes at a position.
 fn mixLong(
-    state vec.Words,
-    block [u64],
-    constants vec.Words
-) vec.Words {
-    var plan = planOf(block)
-    var index usize = 16
+    state [8]u64,
+    data octets.Octets,
+    at usize,
+    constants [80]u64
+) [8]u64 {
+    var plan = zeros()
+    var index usize = 0
+    while index < 16 {
+        plan[index] = data.Big(at + index * 8, 8)
+        index += 1
+    }
     while index < 80 {
         const early = plan[index - 15]
         const late = plan[index - 2]
-        const first = turned(early, 1) ^ turned(early, 8) ^ (early >> 7)
-        const second = turned(late, 19) ^ turned(late, 61) ^ (late >> 6)
-        plan[index] = plus(
-            plus(plan[index - 16], first),
-            plus(plan[index - 7], second)
+        const first = bitops.Right(early, 1) ^ bitops.Right(early, 8) ^
+            (early >> 7)
+        const second = bitops.Right(late, 19) ^ bitops.Right(late, 61) ^
+            (late >> 6)
+        plan[index] = bitops.Add(
+            bitops.Add(plan[index - 16], first),
+            bitops.Add(plan[index - 7], second)
         )
         index += 1
     }
-    var work = load(state)
-    index = 0
-    while index < 80 {
-        const e = work.at(4)
-        const turn = turned(e, 14) ^ turned(e, 18) ^ turned(e, 41)
-        const others = e ^ 18446744073709551615
-        const pick = (e & work.at(5)) ^ (others & work.at(6))
-        const fed = plus(constants.At(index), plan[index])
-        const first = plus(plus(work.at(7), turn), plus(pick, fed))
-        const a = work.at(0)
-        const other = turned(a, 28) ^ turned(a, 34) ^ turned(a, 39)
-        const most = (a & work.at(1)) ^ (a & work.at(2)) ^
-            (work.at(1) & work.at(2))
-        work.put(3, plus(work.at(3), first))
-        work.put(7, plus(first, plus(other, most)))
-        work.place = (work.place + 7) % 8
-        index += 1
+    var a = state[0]
+    var b = state[1]
+    var c = state[2]
+    var d = state[3]
+    var e = state[4]
+    var f = state[5]
+    var g = state[6]
+    var h = state[7]
+    for round, constant in constants {
+        const turn = bitops.Right(e, 14) ^ bitops.Right(e, 18) ^
+            bitops.Right(e, 41)
+        const pick = g ^ (e & (f ^ g))
+        const fed = bitops.Add(constant, plan[round])
+        const first = bitops.Add(
+            bitops.Add(h, turn),
+            bitops.Add(pick, fed)
+        )
+        const other = bitops.Right(a, 28) ^ bitops.Right(a, 34) ^
+            bitops.Right(a, 39)
+        const most = (a & b) | (c & (a | b))
+        h = g
+        g = f
+        f = e
+        e = bitops.Add(d, first)
+        d = c
+        c = b
+        b = a
+        a = bitops.Add(first, bitops.Add(other, most))
     }
-    added(state, work, 18446744073709551615)
+    added(state, [a, b, c, d, e, f, g, h], 0xFFFFFFFFFFFFFFFF)
 }
 
+// Works in the block of 64 bytes at a position.
 fn mixShort(
-    state vec.Words,
-    block [u64],
-    constants vec.Words
-) vec.Words {
-    var plan = planOf(block)
-    var index usize = 16
+    state [8]u64,
+    data octets.Octets,
+    at usize,
+    constants [80]u64
+) [8]u64 {
+    var plan = zeros()
+    var index usize = 0
+    while index < 16 {
+        plan[index] = data.Big(at + index * 4, 4)
+        index += 1
+    }
     while index < 64 {
         const early = plan[index - 15]
         const late = plan[index - 2]
-        const first = turnedShort(early, 7) ^ turnedShort(early, 18) ^
+        const first = bitops.Right32(early, 7) ^ bitops.Right32(early, 18) ^
             (early >> 3)
-        const second = turnedShort(late, 17) ^ turnedShort(late, 19) ^
+        const second = bitops.Right32(late, 17) ^ bitops.Right32(late, 19) ^
             (late >> 10)
         const sum = plan[index - 16] + first + plan[index - 7] + second
-        plan[index] = sum & 4294967295
+        plan[index] = sum & 0xFFFFFFFF
         index += 1
     }
-    var work = load(state)
+    var a = state[0]
+    var b = state[1]
+    var c = state[2]
+    var d = state[3]
+    var e = state[4]
+    var f = state[5]
+    var g = state[6]
+    var h = state[7]
     index = 0
     while index < 64 {
-        const e = work.at(4)
-        const turn = turnedShort(e, 6) ^ turnedShort(e, 11) ^
-            turnedShort(e, 25)
-        const pick = (e & work.at(5)) ^ ((e ^ 4294967295) & work.at(6))
-        const first = work.at(7) + turn + pick + (constants.At(index) >> 32) +
-            plan[index]
-        const a = work.at(0)
-        const other = turnedShort(a, 2) ^ turnedShort(a, 13) ^
-            turnedShort(a, 22)
-        const most = (a & work.at(1)) ^ (a & work.at(2)) ^
-            (work.at(1) & work.at(2))
-        work.put(3, (work.at(3) + first) & 4294967295)
-        work.put(7, (first + other + most) & 4294967295)
-        work.place = (work.place + 7) % 8
+        const turn = bitops.Right32(e, 6) ^ bitops.Right32(e, 11) ^
+            bitops.Right32(e, 25)
+        const pick = g ^ (e & (f ^ g))
+        const first = h + turn + pick + (constants[index] >> 32) + plan[index]
+        const other = bitops.Right32(a, 2) ^ bitops.Right32(a, 13) ^
+            bitops.Right32(a, 22)
+        const most = (a & b) | (c & (a | b))
+        h = g
+        g = f
+        f = e
+        e = (d + first) & 0xFFFFFFFF
+        d = c
+        c = b
+        b = a
+        a = (first + other + most) & 0xFFFFFFFF
         index += 1
     }
-    added(state, work, 4294967295)
+    added(state, [a, b, c, d, e, f, g, h], 0xFFFFFFFF)
 }
 
-fn load(state vec.Words) work {
-    var words [8]u64 = [0, 0, 0, 0, 0, 0, 0, 0]
-    var index usize = 0
-    while index < 8 {
-        words[index] = state.At(index)
-        index += 1
-    }
-    work { words = words place = 0 }
-}
-
-fn added(state vec.Words, work work, mask u64) vec.Words {
-    var out = vec.NewWords()
-    var index usize = 0
-    while index < 8 {
-        out.Push(plus(state.At(index), work.at(index)) & mask)
-        index += 1
-    }
-    out
-}
-
-// Makes room for the words of all rounds, the block first.
-fn planOf(block [u64]) [80]u64 {
-    var out = zeros()
-    var index usize = 0
-    while index < 16 {
-        out[index] = block[index]
-        index += 1
+fn added(state [8]u64, work [8]u64, mask u64) [8]u64 {
+    var out = state
+    for index, word in work {
+        out[index] = bitops.Add(state[index], word) & mask
     }
     out
 }
